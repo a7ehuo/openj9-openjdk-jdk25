@@ -120,7 +120,7 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
                 ? length + 16 : Integer.MAX_VALUE;
         final byte initCoder = str.coder();
         coder = initCoder;
-        value = (isLatin1(coder))
+        value = (initCoder == LATIN1)
                 ? new byte[capacity] : StringUTF16.newBytesFor(capacity);
         append(str);
     }
@@ -179,13 +179,12 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
         int count1 = this.count;
         int count2 = another.count;
 
-        byte coder = this.coder;
         if (coder == another.coder) {
-            return isLatin1(coder) ? StringLatin1.compareTo(val1, val2, count1, count2)
-                    : StringUTF16.compareTo(val1, val2, count1, count2);
+            return isLatin1() ? StringLatin1.compareTo(val1, val2, count1, count2)
+                              : StringUTF16.compareTo(val1, val2, count1, count2);
         }
-        return isLatin1(coder) ? StringLatin1.compareToUTF16(val1, val2, count1, count2)
-                : StringUTF16.compareToLatin1(val1, val2, count1, count2);
+        return isLatin1() ? StringLatin1.compareToUTF16(val1, val2, count1, count2)
+                          : StringUTF16.compareToLatin1(val1, val2, count1, count2);
     }
 
     /**
@@ -228,116 +227,39 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
      */
     public void ensureCapacity(int minimumCapacity) {
         if (minimumCapacity > 0) {
-            value = ensureCapacitySameCoder(value, coder, minimumCapacity);
+            ensureCapacityInternal(minimumCapacity);
         }
     }
 
     /**
-     * {@return true if the byte array should be replaced due to increased capacity or coder change}
-     * <ul>
-     *     <li>The new coder is different than the old coder
-     *     <li>The new length is greater than to the current length
-     *     <li>The new length is negative, as it might have overflowed due to an increment
-     * </ul>
-     *
-     * @param value       a byte array
-     * @param coder       old coder
-     * @param newCapacity new capacity in characters
-     * @param newCoder    new coder
-     */
-    private static boolean needsNewBuffer(byte[] value, byte coder, int newCapacity, byte newCoder) {
-        long newLength = (long) newCapacity << newCoder;
-        return coder != newCoder || newLength > value.length || 0 > newLength;
-    }
-
-    /**
-     * {@return the value, with the requested coder, in a buffer with at least the minimum capacity}
-     * If the coder matches and there is enough room, the same buffer is returned.
-     * Otherwise, a new buffer is allocated and the string is copied or inflated to match the new coder.
      * For positive values of {@code minimumCapacity}, this method
-     * behaves like the public {@linkplain #ensureCapacity}, however it is never synchronized.
-     * If {@code minimumCapacity} is non-positive due to numeric
+     * behaves like {@code ensureCapacity}, however it is never
+     * synchronized.
+     * If {@code minimumCapacity} is non positive due to numeric
      * overflow, this method throws {@code OutOfMemoryError}.
-     * @param value the current buffer
-     * @param coder of the current buffer
-     * @param count the count of chars in the current buffer
-     * @param minimumCapacity the new minimum capacity
-     * @param newCoder the desired new coder
      */
-    private static byte[] ensureCapacityNewCoder(byte[] value, byte coder, int count,
-                                                 int minimumCapacity, byte newCoder) {
-        assert coder == newCoder || newCoder == UTF16 : "bad new coder UTF16 -> LATIN1";
-        // overflow-conscious code
-        // Compute the new larger size if growth is requested, otherwise keep the capacity the same
-        int oldCapacity = value.length >> coder;
-        int growth = minimumCapacity - oldCapacity;
-        int newCapacity = (growth <= 0)
-                ? oldCapacity               // Do not reduce capacity even if requested
-                : newCapacity(value, newCoder, minimumCapacity);
-        assert count <= newCapacity : "count exceeds new capacity";
-
-        if (coder == newCoder) {
-            if (newCapacity > oldCapacity) {
-                // copy all bytes to new larger buffer
-                value = Arrays.copyOf(value, newCapacity << newCoder);
-            }
-            return value;
-        } else {
-            // inflate (and grow if additional length is requested)
-            byte[] newValue = StringUTF16.newBytesFor(newCapacity);
-            StringLatin1.inflate(value, 0, newValue, 0, count);
-            return newValue;
-        }
-    }
-
-    /**
-     * {@return the value buffer sufficient to hold the minimumCapactity and a copy of the contents}
-     * There is no change to the coder.
-     * The current value buffer is returned if the size is already sufficient.
-     * For positive values of {@code minimumCapacity}, this method
-     * behaves like {@code ensureCapacity}, however it is never synchronized.
-     * If {@code minimumCapacity} is non-positive due to numeric
-     * overflow, this method throws {@code OutOfMemoryError}.
-     * @param value the current buffer
-     * @param coder of the current buffer
-     * @param minimumCapacity the new minimum capacity
-     */
-    private static byte[] ensureCapacitySameCoder(byte[] value, byte coder, int minimumCapacity) {
+    private void ensureCapacityInternal(int minimumCapacity) {
         // overflow-conscious code
         int oldCapacity = value.length >> coder;
         if (minimumCapacity - oldCapacity > 0) {
             value = Arrays.copyOf(value,
-                    newCapacity(value, coder, minimumCapacity) << coder);
+                    newCapacity(minimumCapacity) << coder);
         }
-        return value;
-    }
-
-    /**
-     * Inflates the internal 8-bit latin1 storage to 16-bit <hi=0, low> pair storage.
-     * @param value the current byte array buffer
-     * @param count the number of latin1 characters to convert to UTF16
-     * @return the new buffer, the caller is responsible for updates to the coder
-     */
-    private static byte[] inflateToUTF16(byte[] value, int count) {
-        assert count <= value.length : "count > value.length";
-        byte[] newValue = StringUTF16.newBytesFor(value.length);
-        StringLatin1.inflate(value, 0, newValue, 0, count);
-        return newValue;
     }
 
     /**
      * Returns a capacity at least as large as the given minimum capacity.
-     * Returns the current capacity increased by the current length + 2 if that suffices.
-     * Will not return a capacity greater than {@code (SOFT_MAX_ARRAY_LENGTH >> coder)}
+     * Returns the current capacity increased by the current length + 2 if
+     * that suffices.
+     * Will not return a capacity greater than
+     * {@code (SOFT_MAX_ARRAY_LENGTH >> coder)}
      * unless the given minimum capacity is greater than that.
      *
-     * @param value the current buffer
-     * @param coder of the current buffer
      * @param  minCapacity the desired minimum capacity
      * @throws OutOfMemoryError if minCapacity is less than zero or
      *         greater than (Integer.MAX_VALUE >> coder)
      */
-    private static int newCapacity(byte[] value, byte coder, int minCapacity) {
+    private int newCapacity(int minCapacity) {
         int oldLength = value.length;
         int newLength = minCapacity << coder;
         int growth = newLength - oldLength;
@@ -346,6 +268,20 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
             throw new OutOfMemoryError("Required length exceeds implementation limit");
         }
         return length >> coder;
+    }
+
+    /**
+     * If the coder is "isLatin1", this inflates the internal 8-bit storage
+     * to 16-bit <hi=0, low> pair storage.
+     */
+    private void inflate() {
+        if (!isLatin1()) {
+            return;
+        }
+        byte[] buf = StringUTF16.newBytesFor(value.length);
+        StringLatin1.inflate(value, 0, buf, 0, count);
+        this.value = buf;
+        this.coder = UTF16;
     }
 
     /**
@@ -391,16 +327,17 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
         if (newLength < 0) {
             throw new StringIndexOutOfBoundsException(newLength);
         }
-        byte coder = this.coder;
-        int count = this.count;
-        byte[] value = ensureCapacitySameCoder(this.value, coder, newLength);
+        ensureCapacityInternal(newLength);
         if (count < newLength) {
-            Arrays.fill(value, count << coder, newLength << coder, (byte)0);
+            if (isLatin1()) {
+                StringLatin1.fillNull(value, count, newLength);
+            } else {
+                StringUTF16.fillNull(value, count, newLength);
+            }
         } else if (count > newLength) {
             maybeLatin1 = true;
         }
-        this.count = newLength;
-        this.value = value;
+        count = newLength;
     }
 
     /**
@@ -424,10 +361,10 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
     public char charAt(int index) {
         byte coder = this.coder;
         byte[] value = this.value;
-        // Count should be less than or equal to capacity (racy reads and writes can produce inconsistent values)
+        // Ensure count is less than or equal to capacity (racy reads and writes can produce inconsistent values)
         int count = Math.min(this.count, value.length >> coder);
         checkIndex(index, count);
-        if (isLatin1(coder)) {
+        if (coder == LATIN1) {
             return (char)(value[index] & 0xff);
         }
         return StringUTF16.getChar(value, index);
@@ -455,11 +392,10 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
      *             sequence.
      */
     public int codePointAt(int index) {
-        byte coder = this.coder;
         int count = this.count;
         byte[] value = this.value;
         checkIndex(index, count);
-        if (isLatin1(coder)) {
+        if (isLatin1()) {
             return value[index] & 0xff;
         }
         return StringUTF16.codePointAtSB(value, index, count);
@@ -487,12 +423,10 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
      *            of this sequence.
      */
     public int codePointBefore(int index) {
-        byte coder = this.coder;
-        int count = this.count;
         byte[] value = this.value;
         int i = index - 1;
         checkIndex(i, count);
-        if (isLatin1(coder)) {
+        if (isLatin1()) {
             return value[i] & 0xff;
         }
         return StringUTF16.codePointBeforeSB(value, index);
@@ -519,11 +453,8 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
      * {@code beginIndex} is larger than {@code endIndex}.
      */
     public int codePointCount(int beginIndex, int endIndex) {
-        byte coder = this.coder;
-        int count = this.count;
-        byte[] value = this.value;
-        Preconditions.checkFromToIndex(beginIndex, endIndex, count, null);
-        if (isLatin1(coder)) {
+        Preconditions.checkFromToIndex(beginIndex, endIndex, length(), null);
+        if (isLatin1()) {
             return endIndex - beginIndex;
         }
         return StringUTF16.codePointCountSB(value, beginIndex, endIndex);
@@ -565,7 +496,7 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
         Preconditions.checkFromToIndex(srcBegin, srcEnd, count, Preconditions.SIOOBE_FORMATTER);  // compatible to old version
         int n = srcEnd - srcBegin;
         Preconditions.checkFromToIndex(dstBegin, dstBegin + n, dst.length, Preconditions.IOOBE_FORMATTER);
-        if (isLatin1(coder)) {
+        if (isLatin1()) {
             StringLatin1.getChars(value, srcBegin, srcEnd, dst, dstBegin);
         } else {
             StringUTF16.getChars(value, srcBegin, srcEnd, dst, dstBegin);
@@ -587,19 +518,14 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
      *             negative or greater than or equal to {@code length()}.
      */
     public void setCharAt(int index, char ch) {
-        byte coder = this.coder;
-        int count = this.count;
         checkIndex(index, count);
-        byte[] value  = this.value;
-        byte newCoder = (byte)(coder | StringLatin1.coderFromChar(ch));
-        if (needsNewBuffer(value, coder, count, newCoder)) {
-            this.value = value = ensureCapacityNewCoder(value, coder, count, count, newCoder);
-            this.coder = coder = newCoder;
-        }
-        if (isLatin1(coder)) {
+        if (isLatin1() && StringLatin1.canEncode(ch)) {
             value[index] = (byte)ch;
         } else {
-            StringUTF16.putChar(value, index, ch);
+            if (isLatin1()) {
+                inflate();
+            }
+            StringUTF16.putCharSB(value, index, ch);
             maybeLatin1 = true;
         }
     }
@@ -641,17 +567,10 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
         if (str == null) {
             return appendNull();
         }
-        byte coder = this.coder;
-        int count = this.count;
-        byte[] value = this.value;
         int len = str.length();
-        byte newCoder = (byte)(coder | str.coder());
-        if (needsNewBuffer(value, coder, count + len, newCoder)) {
-            this.value = value = ensureCapacityNewCoder(value, coder, count, count + len, newCoder);
-            this.coder = newCoder;
-        }
-        str.getBytes(value, count, newCoder);
-        this.count = count + len;
+        ensureCapacityInternal(count + len);
+        putStringAt(count, str);
+        count += len;
         return this;
     }
 
@@ -673,16 +592,10 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
             return appendNull();
         }
         int len = asb.length();
-        byte coder = this.coder;
-        int count = this.count;
-        byte[] value = this.value;
-        byte newCoder = (byte)(coder | asb.coder);
-        if (needsNewBuffer(value, coder, count + len, newCoder)) {
-            this.value = value = ensureCapacityNewCoder(value, coder, count, count + len, newCoder);
-            this.coder = newCoder;
-        }
-        asb.getBytes(value, count, newCoder);
-        this.count = count + len;
+        ensureCapacityInternal(count + len);
+        inflateIfNeededFor(asb);
+        asb.getBytes(value, count, coder);
+        count += len;
         maybeLatin1 |= asb.maybeLatin1;
         return this;
     }
@@ -693,26 +606,28 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
         if (s == null) {
             return appendNull();
         }
-        if (s instanceof String str) {
-            return this.append(str);
+        if (s instanceof String) {
+            return this.append((String)s);
         }
-        if (s instanceof AbstractStringBuilder asb) {
-            return this.append(asb);
+        if (s instanceof AbstractStringBuilder) {
+            return this.append((AbstractStringBuilder)s);
         }
         return this.append(s, 0, s.length());
     }
 
     private AbstractStringBuilder appendNull() {
-        byte coder = this.coder;
+        ensureCapacityInternal(count + 4);
         int count = this.count;
-        int newCount = count + 4;
-        byte[] value = ensureCapacitySameCoder(this.value, coder, newCount);
-        if (isLatin1(coder))
-            StringLatin1.putCharsAt(value, count, 'n', 'u', 'l', 'l');
-        else
-            StringUTF16.putCharsAt(value, count, 'n', 'u', 'l', 'l');
-        this.count = newCount;
-        this.value = value;
+        byte[] val = this.value;
+        if (isLatin1()) {
+            val[count++] = 'n';
+            val[count++] = 'u';
+            val[count++] = 'l';
+            val[count++] = 'l';
+        } else {
+            count = StringUTF16.putCharsAt(val, count, 'n', 'u', 'l', 'l');
+        }
+        this.count = count;
         return this;
     }
 
@@ -756,17 +671,12 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
         }
         Preconditions.checkFromToIndex(start, end, s.length(), Preconditions.IOOBE_FORMATTER);
         int len = end - start;
-        byte coder = this.coder;
-        int count = this.count;
-        byte[] currValue = ensureCapacitySameCoder(this.value, coder, count + len);
-        byte[] value = (s instanceof String str)
-            ? appendChars(currValue, coder, count, str, start, end)
-            : appendChars(currValue, coder, count, s, start, end);
-        if (currValue != value) {
-            this.coder = UTF16;
+        ensureCapacityInternal(count + len);
+        if (s instanceof String) {
+            appendChars((String)s, start, end);
+        } else {
+            appendChars(s, start, end);
         }
-        this.count = count + len;
-        this.value = value;
         return this;
     }
 
@@ -789,15 +699,8 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
      */
     public AbstractStringBuilder append(char[] str) {
         int len = str.length;
-        byte coder = this.coder;
-        int count = this.count;
-        byte[] currValue = ensureCapacitySameCoder(this.value, coder, count + len);
-        byte[] value = appendChars(currValue, coder, count, str, 0, len);
-        if (currValue != value) {
-            this.coder = UTF16;
-        }
-        this.count = count + len;
-        this.value = value;
+        ensureCapacityInternal(count + len);
+        appendChars(str, 0, len);
         return this;
     }
 
@@ -826,15 +729,8 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
     public AbstractStringBuilder append(char[] str, int offset, int len) {
         int end = offset + len;
         Preconditions.checkFromToIndex(offset, end, str.length, Preconditions.IOOBE_FORMATTER);
-        byte coder = this.coder;
-        int count = this.count;
-        byte[] currValue = ensureCapacitySameCoder(value, coder, count + len);
-        byte[] value = appendChars(currValue, coder, count, str, offset, end);
-        if (currValue != value) {
-            this.coder = UTF16;
-        }
-        this.count = count + len;
-        this.value = value;
+        ensureCapacityInternal(count + len);
+        appendChars(str, offset, end);
         return this;
     }
 
@@ -851,24 +747,30 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
      * @return  a reference to this object.
      */
     public AbstractStringBuilder append(boolean b) {
-        byte coder = this.coder;
+        ensureCapacityInternal(count + (b ? 4 : 5));
         int count = this.count;
-
-        int newCount = count + (b ? 4 : 5);
-        byte[] value = ensureCapacitySameCoder(this.value, coder, newCount);
-        if (b) {
-            if (isLatin1(coder))
-                StringLatin1.putCharsAt(value, count, 't', 'r', 'u', 'e');
-            else
-                StringUTF16.putCharsAt(value, count, 't', 'r', 'u', 'e');
+        byte[] val = this.value;
+        if (isLatin1()) {
+            if (b) {
+                val[count++] = 't';
+                val[count++] = 'r';
+                val[count++] = 'u';
+                val[count++] = 'e';
+            } else {
+                val[count++] = 'f';
+                val[count++] = 'a';
+                val[count++] = 'l';
+                val[count++] = 's';
+                val[count++] = 'e';
+            }
         } else {
-            if (isLatin1(coder))
-                StringLatin1.putCharsAt(value, count, 'f', 'a', 'l', 's', 'e');
-            else
-                StringUTF16.putCharsAt(value, count, 'f', 'a', 'l', 's', 'e');
+            if (b) {
+                count = StringUTF16.putCharsAt(val, count, 't', 'r', 'u', 'e');
+            } else {
+                count = StringUTF16.putCharsAt(val, count, 'f', 'a', 'l', 's', 'e');
+            }
         }
-        this.value = value;
-        this.count = newCount;
+        this.count = count;
         return this;
     }
 
@@ -889,20 +791,15 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
      */
     @Override
     public AbstractStringBuilder append(char c) {
-        byte coder = this.coder;
-        int count = this.count;
-        byte[] value = this.value;
-        byte newCoder = (byte) (coder | StringLatin1.coderFromChar(c));
-        if (needsNewBuffer(value, coder, count + 1, newCoder)) {
-            this.value = value = ensureCapacityNewCoder(value, coder, count, count + 1, newCoder);
-            this.coder = coder = newCoder;
-        }
-        if (isLatin1(coder)) {
+        ensureCapacityInternal(count + 1);
+        if (isLatin1() && StringLatin1.canEncode(c)) {
             value[count++] = (byte)c;
         } else {
-            StringUTF16.putChar(value, count++, c);
+            if (isLatin1()) {
+                inflate();
+            }
+            StringUTF16.putCharSB(value, count++, c);
         }
-        this.count = count;
         return this;
     }
 
@@ -919,16 +816,14 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
      * @return  a reference to this object.
      */
     public AbstractStringBuilder append(int i) {
-        byte coder = this.coder;
         int count = this.count;
         int spaceNeeded = count + DecimalDigits.stringSize(i);
-        byte[] value = ensureCapacitySameCoder(this.value, coder, spaceNeeded);
-        if (isLatin1(coder)) {
+        ensureCapacityInternal(spaceNeeded);
+        if (isLatin1()) {
             DecimalDigits.uncheckedGetCharsLatin1(i, spaceNeeded, value);
         } else {
             DecimalDigits.uncheckedGetCharsUTF16(i, spaceNeeded, value);
         }
-        this.value = value;
         this.count = spaceNeeded;
         return this;
     }
@@ -946,16 +841,14 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
      * @return  a reference to this object.
      */
     public AbstractStringBuilder append(long l) {
-        byte coder = this.coder;
         int count = this.count;
         int spaceNeeded = count + DecimalDigits.stringSize(l);
-        byte[] value = ensureCapacitySameCoder(this.value, coder, spaceNeeded);
-        if (isLatin1(coder)) {
+        ensureCapacityInternal(spaceNeeded);
+        if (isLatin1()) {
             DecimalDigits.uncheckedGetCharsLatin1(l, spaceNeeded, value);
         } else {
             DecimalDigits.uncheckedGetCharsUTF16(l, spaceNeeded, value);
         }
-        this.value = value;
         this.count = spaceNeeded;
         return this;
     }
@@ -973,12 +866,9 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
      * @return  a reference to this object.
      */
     public AbstractStringBuilder append(float f) {
-        byte coder = this.coder;
-        int count = this.count;
-        byte[] value = ensureCapacitySameCoder(this.value, coder,count + FloatToDecimal.MAX_CHARS);
-        FloatToDecimal toDecimal = isLatin1(coder) ? FloatToDecimal.LATIN1 : FloatToDecimal.UTF16;
-        this.count = toDecimal.putDecimal(value, count, f);
-        this.value = value;
+        ensureCapacityInternal(count + FloatToDecimal.MAX_CHARS);
+        FloatToDecimal toDecimal = isLatin1() ? FloatToDecimal.LATIN1 : FloatToDecimal.UTF16;
+        count = toDecimal.putDecimal(value, count, f);
         return this;
     }
 
@@ -995,12 +885,9 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
      * @return  a reference to this object.
      */
     public AbstractStringBuilder append(double d) {
-        byte coder = this.coder;
-        int count = this.count;
-        byte[] value = ensureCapacitySameCoder(this.value, coder,count + DoubleToDecimal.MAX_CHARS);
-        DoubleToDecimal toDecimal = isLatin1(coder) ? DoubleToDecimal.LATIN1 : DoubleToDecimal.UTF16;
-        this.count = toDecimal.putDecimal(value, count, d);
-        this.value = value;
+        ensureCapacityInternal(count + DoubleToDecimal.MAX_CHARS);
+        DoubleToDecimal toDecimal = isLatin1() ? DoubleToDecimal.LATIN1 : DoubleToDecimal.UTF16;
+        count = toDecimal.putDecimal(value, count, d);
         return this;
     }
 
@@ -1026,7 +913,7 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
         Preconditions.checkFromToIndex(start, end, count, Preconditions.SIOOBE_FORMATTER);
         int len = end - start;
         if (len > 0) {
-            shift(value, coder, count, end, -len);
+            shift(end, -len);
             this.count = count - len;
             maybeLatin1 = true;
         }
@@ -1077,10 +964,9 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
      *              {@code length()}.
      */
     public AbstractStringBuilder deleteCharAt(int index) {
-        int count = this.count;
         checkIndex(index, count);
-        shift(value, coder, count, index + 1, -1);
-        this.count = count - 1;
+        shift(index + 1, -1);
+        count--;
         maybeLatin1 = true;
         return this;
     }
@@ -1105,7 +991,6 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
      *             greater than {@code end}.
      */
     public AbstractStringBuilder replace(int start, int end, String str) {
-        byte coder = this.coder;
         int count = this.count;
         if (end > count) {
             end = count;
@@ -1113,15 +998,10 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
         Preconditions.checkFromToIndex(start, end, count, Preconditions.SIOOBE_FORMATTER);
         int len = str.length();
         int newCount = count + len - (end - start);
-        byte newCoder = (byte) (coder | str.coder());
-        byte[] value = this.value;
-        if (needsNewBuffer(value, coder, newCount, newCoder) ) {
-            this.value = value = ensureCapacityNewCoder(value, coder, count, newCount, newCoder);
-            this.coder = coder = newCoder;
-        }
-        shift(value, coder, count, end, newCount - count);
-        str.getBytes(value, start, coder);
+        ensureCapacityInternal(newCount);
+        shift(end, newCount - count);
         this.count = newCount;
+        putStringAt(start, str);
         maybeLatin1 = true;
         return this;
     }
@@ -1187,13 +1067,13 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
      */
     public String substring(int start, int end) {
         Preconditions.checkFromToIndex(start, end, count, Preconditions.SIOOBE_FORMATTER);
-        if (isLatin1(coder)) {
+        if (isLatin1()) {
             return StringLatin1.newString(value, start, end - start);
         }
         return StringUTF16.newString(value, start, end - start);
     }
 
-    private static void shift(byte[] value, byte coder, int count, int offset, int n) {
+    private void shift(int offset, int n) {
         System.arraycopy(value, offset << coder,
                          value, (offset + n) << coder, (count - offset) << coder);
     }
@@ -1222,19 +1102,12 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
     public AbstractStringBuilder insert(int index, char[] str, int offset,
                                         int len)
     {
-        byte coder = this.coder;
-        int count = this.count;
         checkOffset(index, count);
         Preconditions.checkFromToIndex(offset, offset + len, str.length, Preconditions.SIOOBE_FORMATTER);
-        byte[] value = ensureCapacitySameCoder(this.value, coder, count + len);
-        shift(value, coder, count, index, len);
+        ensureCapacityInternal(count + len);
+        shift(index, len);
         count += len;
-        byte[] newValue = putCharsAt(value, coder, count, index, str, offset, offset + len);
-        if  (newValue != value) {
-            this.coder = UTF16;
-        }
-        this.value = newValue;
-        this.count = count;
+        putCharsAt(index, str, offset, offset + len);
         return this;
     }
 
@@ -1293,22 +1166,15 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
      * @throws     StringIndexOutOfBoundsException  if the offset is invalid.
      */
     public AbstractStringBuilder insert(int offset, String str) {
-        byte coder = this.coder;
-        int count = this.count;
         checkOffset(offset, count);
         if (str == null) {
             str = "null";
         }
         int len = str.length();
-        byte newCoder = (byte) (coder | str.coder());
-        byte[] value = this.value;
-        if (needsNewBuffer(value, coder, count + len, newCoder)) {
-            this.value = value = ensureCapacityNewCoder(value, coder, count, count + len, newCoder);
-            this.coder = coder = newCoder;
-        }
-        shift(value, coder, count, offset, len);
-        this.count = count + len;
-        str.getBytes(value, offset, coder);
+        ensureCapacityInternal(count + len);
+        shift(offset, len);
+        count += len;
+        putStringAt(offset, str);
         return this;
     }
 
@@ -1337,19 +1203,12 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
      * @throws     StringIndexOutOfBoundsException  if the offset is invalid.
      */
     public AbstractStringBuilder insert(int offset, char[] str) {
-        byte coder = this.coder;
-        int count = this.count;
         checkOffset(offset, count);
         int len = str.length;
-        byte[] currValue = ensureCapacitySameCoder(this.value, coder, count + len);
-        shift(currValue, coder, count, offset, len);
+        ensureCapacityInternal(count + len);
+        shift(offset, len);
         count += len;
-        byte[] newValue = putCharsAt(currValue, coder, count, offset, str, 0, len);
-        if (currValue != newValue) {
-            this.coder = UTF16;
-        }
-        this.count = count;
-        this.value = newValue;
+        putCharsAt(offset, str, 0, len);
         return this;
     }
 
@@ -1409,7 +1268,7 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
      * The {@code dstOffset} argument must be greater than or equal to
      * {@code 0}, and less than or equal to the {@linkplain #length() length}
      * of this sequence.
-     * <p>The start argument must be non-negative, and not greater than
+     * <p>The start argument must be nonnegative, and not greater than
      * {@code end}.
      * <p>The end argument must be greater than or equal to
      * {@code start}, and less than or equal to the length of s.
@@ -1439,23 +1298,17 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
         if (s == null) {
             s = "null";
         }
-        byte coder = this.coder;
-        int count = this.count;
         checkOffset(dstOffset, count);
         Preconditions.checkFromToIndex(start, end, s.length(), Preconditions.IOOBE_FORMATTER);
         int len = end - start;
-        byte[] currValue = ensureCapacitySameCoder(this.value, coder, count + len);
-        shift(currValue, coder, count, dstOffset, len);
+        ensureCapacityInternal(count + len);
+        shift(dstOffset, len);
         count += len;
-        // Coder of CharSequence may be a mismatch, requiring the value array to be inflated
-        byte[] newValue = (s instanceof String str && str.length() == len)
-            ? putStringAt(currValue, coder, count, dstOffset, str)
-            : putCharsAt(currValue, coder, count, dstOffset, s, start, end);
-        if (currValue != newValue) {
-            this.coder = UTF16;
+        if (s instanceof String) {
+            putStringAt(dstOffset, (String) s, start, end);
+        } else {
+            putCharsAt(dstOffset, s, start, end);
         }
-        this.value = newValue;
-        this.count = count;
         return this;
     }
 
@@ -1502,23 +1355,18 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
      * @throws     IndexOutOfBoundsException  if the offset is invalid.
      */
     public AbstractStringBuilder insert(int offset, char c) {
-        byte coder = this.coder;
-        int count = this.count;
         checkOffset(offset, count);
-        byte newCoder = (byte)(coder | StringLatin1.coderFromChar(c));
-        byte[] value = this.value;
-
-        if (needsNewBuffer(value, coder, count + 1, newCoder)) {
-            this.value = value = ensureCapacityNewCoder(value, coder, count, count + 1, newCoder);
-            this.coder = coder = newCoder;
-        }
-        shift(value, coder, count, offset, 1);
-        if (isLatin1(coder)) {
+        ensureCapacityInternal(count + 1);
+        shift(offset, 1);
+        count += 1;
+        if (isLatin1() && StringLatin1.canEncode(c)) {
             value[offset] = (byte)c;
         } else {
+            if (isLatin1()) {
+                inflate();
+            }
             StringUTF16.putCharSB(value, offset, c);
         }
-        this.count = count + 1;
         return this;
     }
 
@@ -1719,7 +1567,7 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
         byte[] val = this.value;
         int count = this.count;
         int n = count - 1;
-        if (isLatin1(this.coder)) {
+        if (isLatin1()) {
             for (int j = (n-1) >> 1; j >= 0; j--) {
                 int k = n - j;
                 byte cj = val[j];
@@ -1784,7 +1632,7 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
                     byte[] val = this.value;
                     int count = this.count;
                     byte coder = this.coder;
-                    return isLatin1(coder)
+                    return coder == LATIN1
                            ? new StringLatin1.CharsSpliterator(val, 0, count, 0)
                            : new StringUTF16.CodePointsSpliterator(val, 0, count, 0);
                 },
@@ -1830,220 +1678,145 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
         return COMPACT_STRINGS ? coder : UTF16;
     }
 
-    // Package access for String and StringBuffer.
     final boolean isLatin1() {
-        return isLatin1(coder);
-    }
-
-    private static boolean isLatin1(byte coder) {
         return COMPACT_STRINGS && coder == LATIN1;
     }
 
-    /**
-     * {@return Return the buffer containing the composed string and inserted characters}
-     * If the buffer coder needs to support UTF16 and does not, it is inflated and a different
-     * buffer is returned. The caller is responsible for setting the coder and updating the value ref
-     * based solely on the difference in the buffer reference.
-     *
-     * @param value byte array destination for the string (if the coder matches)
-     * @param coder the original buffer coder
-     * @param count the count of characters in the original buffer
-     * @param index the insertion point
-     * @param s char[] array to insert from
-     * @param off offset of the first character
-     * @param end the offset of the last character (exclusive)
-     */
-    private static byte[] putCharsAt(byte[] value, byte coder, int count, int index, char[] s, int off, int end) {
-        if (isLatin1(coder)) {
-            int latin1Len = StringUTF16.compress(s, off, value, index, end - off);
-            for (int i = off + latin1Len, j = index + latin1Len; i < end; i++) {
+    private final void putCharsAt(int index, char[] s, int off, int end) {
+        if (isLatin1()) {
+            byte[] val = this.value;
+            for (int i = off, j = index; i < end; i++) {
                 char c = s[i];
                 if (StringLatin1.canEncode(c)) {
-                    value[j++] = (byte)c;
+                    val[j++] = (byte)c;
                 } else {
-                    value = inflateToUTF16(value, count);
-                    // Store c to make sure sb has a UTF16 char
-                    StringUTF16.putCharSB(value, j++, c);
-                    i++;
-                    StringUTF16.putCharsSB(value, j, s, i, end);
-                    return value;
+                    inflate();
+                    StringUTF16.putCharsSB(this.value, j, s, i, end);
+                    return;
                 }
             }
         } else {
-            StringUTF16.putCharsSB(value, index, s, off, end);
+            StringUTF16.putCharsSB(this.value, index, s, off, end);
         }
-        return value;
     }
 
-    /**
-     * {@return Return the buffer containing the composed string and inserted characters}
-     * If the buffer coder needs to support UTF16 and does not, it is inflated and a different
-     * buffer is returned. The caller is responsible for setting the coder and updating the value ref
-     * based solely on the difference in the buffer reference.
-     *
-     * @param value byte array destination for the string (if the coder matches)
-     * @param coder the original buffer coder
-     * @param count the count of characters in the original buffer
-     * @param index the insertion point
-     * @param s CharSequence to insert from
-     * @param off offset of the first character
-     * @param end the offset of the last character (exclusive)
-     */
-    private static byte[] putCharsAt(byte[] value, byte coder, int count, int index, CharSequence s, int off, int end) {
-        if (isLatin1(coder)) {
+    private final void putCharsAt(int index, CharSequence s, int off, int end) {
+        if (isLatin1()) {
+            byte[] val = this.value;
             for (int i = off, j = index; i < end; i++) {
                 char c = s.charAt(i);
                 if (StringLatin1.canEncode(c)) {
-                    value[j++] = (byte)c;
+                    val[j++] = (byte)c;
                 } else {
-                    value = inflateToUTF16(value, count);
+                    inflate();
                     // store c to make sure it has a UTF16 char
-                    StringUTF16.putCharSB(value, j++, c);
+                    StringUTF16.putCharSB(this.value, j++, c);
                     i++;
-                    StringUTF16.putCharsSB(value, j, s, i, end);
-                    return value;
+                    StringUTF16.putCharsSB(this.value, j, s, i, end);
+                    return;
                 }
             }
         } else {
-            StringUTF16.putCharsSB(value, index, s, off, end);
+            StringUTF16.putCharsSB(this.value, index, s, off, end);
         }
-        return value;
     }
 
-    private static byte[] inflateIfNeededFor(byte[] value, int count, byte coder, byte otherCoder) {
-        if (COMPACT_STRINGS && (coder == LATIN1 && otherCoder == UTF16)) {
-            return inflateToUTF16(value, count);
+    private void inflateIfNeededFor(String input) {
+        if (COMPACT_STRINGS && (coder != input.coder())) {
+            inflate();
         }
-        return value;
     }
 
-    /**
-     * {@return the buffer with the substring inserted}
-     * If the substring contains UTF16 characters and the current coder is LATIN1, inflation occurs
-     * into a new buffer and returned; the caller must update the coder to UTF16.
-     * Since the contents are immutable, a simple copy of characters is sufficient.
-     * @param value an existing buffer to insert into
-     * @param coder the coder of the buffer
-     * @param count the count of characters in the buffer
-     * @param index the index to insert the string
-     * @param str the string
-     */
-     private static byte[] putStringAt(byte[] value, byte coder, int count, int index, String str) {
-        byte[] newValue = inflateIfNeededFor(value, count, coder, str.coder());
-        coder = (newValue == value) ? coder : UTF16;
-        str.getBytes(newValue, 0, index, coder, str.length());
-        return newValue;
+    private void inflateIfNeededFor(AbstractStringBuilder input) {
+        if (COMPACT_STRINGS && (coder != input.getCoder())) {
+            inflate();
+        }
     }
 
-    /**
-     * {@return buffer with new characters appended, possibly inflated}
-     * The value buffer capacity must be large enough to hold the additional (end - off) characters
-     * (assuming they are all latin1).
-     * The buffer will be inflated if any character is UTF16 and the buffer is latin1.
-     * If the returned buffer is different then passed in, the new coder is UTF16.
-     * The caller is responsible for updating the count.
-     * @param value the current buffer
-     * @param coder the coder of the buffer
-     * @param count the character count
-     * @param s a char array
-     * @param off the offset of the first character to append
-     * @param end end last (exclusive) character to append
-     */
-    private static byte[] appendChars(byte[] value, byte coder, int count, char[] s, int off, int end) {
-        if (isLatin1(coder)) {
-            int latin1Len = StringUTF16.compress(s, off, value, count, end - off);
-            for (int i = off + latin1Len, j = count + latin1Len; i < end; i++) {
+    private void putStringAt(int index, String str, int off, int end) {
+        inflateIfNeededFor(str);
+        str.getBytes(value, off, index, coder, end - off);
+    }
+
+    private void putStringAt(int index, String str) {
+        inflateIfNeededFor(str);
+        str.getBytes(value, index, coder);
+    }
+
+    private final void appendChars(char[] s, int off, int end) {
+        int count = this.count;
+        if (isLatin1()) {
+            byte[] val = this.value;
+            for (int i = off, j = count; i < end; i++) {
                 char c = s[i];
                 if (StringLatin1.canEncode(c)) {
-                    value[j++] = (byte)c;
+                    val[j++] = (byte)c;
                 } else {
-                    value = inflateToUTF16(value, j);
-                    // Store c to make sure sb has a UTF16 char
-                    StringUTF16.putCharSB(value, j++, c);
-                    i++;
-                    StringUTF16.putCharsSB(value, j, s, i, end);
-                    return value;
+                    this.count = count = j;
+                    inflate();
+                    StringUTF16.putCharsSB(this.value, j, s, i, end);
+                    this.count = count + end - i;
+                    return;
                 }
             }
         } else {
-            StringUTF16.putCharsSB(value, count, s, off, end);
+            StringUTF16.putCharsSB(this.value, count, s, off, end);
         }
-        return value;
+        this.count = count + end - off;
     }
 
-    /**
-     * {@return buffer with new characters appended, possibly inflated}
-     * The value buffer capacity must be large enough to hold the additional (end - off) characters
-     * (assuming they are all latin1).
-     * The buffer will be inflated if any character is UTF16 and the buffer is latin1.
-     * If the returned buffer is different then passed in, the new coder is UTF16.
-     * The caller is responsible for updating the count.
-     * @param value the current buffer
-     * @param coder the coder of the buffer
-     * @param count the character count
-     * @param s a string
-     * @param off the offset of the first character to append
-     * @param end end last (exclusive) character to append
-     */
-    private static byte[] appendChars(byte[] value, byte coder, int count, String s, int off, int end) {
-        if (isLatin1(coder)) {
+    private final void appendChars(String s, int off, int end) {
+        if (isLatin1()) {
             if (s.isLatin1()) {
-                System.arraycopy(s.value(), off, value, count, end - off);
+                System.arraycopy(s.value(), off, this.value, this.count, end - off);
             } else {
                 // We might need to inflate, but do it as late as possible since
                 // the range of characters we're copying might all be latin1
+                byte[] val = this.value;
                 for (int i = off, j = count; i < end; i++) {
                     char c = s.charAt(i);
                     if (StringLatin1.canEncode(c)) {
-                        value[j++] = (byte) c;
+                        val[j++] = (byte) c;
                     } else {
-                        value = inflateToUTF16(value, j);
-                        System.arraycopy(s.value(), i << UTF16, value, j << UTF16, (end - i) << UTF16);
-                        return value;
+                        count = j;
+                        inflate();
+                        System.arraycopy(s.value(), i << UTF16, this.value, j << UTF16, (end - i) << UTF16);
+                        count += end - i;
+                        return;
                     }
                 }
             }
         } else if (s.isLatin1()) {
-            StringUTF16.putCharsSB(value, count, s, off, end);
+            StringUTF16.putCharsSB(this.value, this.count, s, off, end);
         } else { // both UTF16
-            System.arraycopy(s.value(), off << UTF16, value, count << UTF16, (end - off) << UTF16);
+            System.arraycopy(s.value(), off << UTF16, this.value, this.count << UTF16, (end - off) << UTF16);
         }
-        return value;
+        count += end - off;
     }
 
-    /**
-     * {@return buffer with new characters appended, possibly inflated}
-     * The value buffer capacity must be large enough to hold the additional (end - off) characters
-     * (assuming they are all latin1).
-     * The buffer will be inflated if any character is UTF16 and the buffer is latin1.
-     * If the returned buffer is different then passed in, the new coder is UTF16.
-     * The caller is responsible for updating the count.
-     * @param value the current buffer
-     * @param coder the coder of the buffer
-     * @param count the character count
-     * @param s CharSequence to append characters from
-     * @param off the offset of the first character to append
-     * @param end end last (exclusive) character to append
-     */
-    private static byte[] appendChars(byte[] value, byte coder, int count, CharSequence s, int off, int end) {
-        if (isLatin1(coder)) {
+    private final void appendChars(CharSequence s, int off, int end) {
+        if (isLatin1()) {
+            byte[] val = this.value;
             for (int i = off, j = count; i < end; i++) {
                 char c = s.charAt(i);
                 if (StringLatin1.canEncode(c)) {
-                    value[j++] = (byte)c;
+                    val[j++] = (byte)c;
                 } else {
-                    value = inflateToUTF16(value, j);
+                    count = j;
+                    inflate();
                     // Store c to make sure sb has a UTF16 char
-                    StringUTF16.putCharSB(value, j++, c);
+                    StringUTF16.putCharSB(this.value, j++, c);
+                    count = j;
                     i++;
-                    StringUTF16.putCharsSB(value, j, s, i, end);
-                    return value;
+                    StringUTF16.putCharsSB(this.value, j, s, i, end);
+                    count += end - i;
+                    return;
                 }
             }
         } else {
-            StringUTF16.putCharsSB(value, count, s, off, end);
+            StringUTF16.putCharsSB(this.value, count, s, off, end);
         }
-        return value;
+        count += end - off;
     }
 
     /**
@@ -2073,7 +1846,7 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
 
         if (lengthCoder < ((long)UTF16 << 32)) {
             System.arraycopy(value, 0, buffer, (int)lengthCoder, count);
-        } else if (isLatin1(coder)) {
+        } else if (coder == LATIN1) {
             StringUTF16.inflate(value, 0, buffer, (int)lengthCoder, count);
         } else {
             System.arraycopy(value, 0, buffer, (int)lengthCoder << 1, count << 1);
@@ -2083,19 +1856,16 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
     }
 
     private AbstractStringBuilder repeat(char c, int count) {
-        byte coder = this.coder;
-        int prevCount = this.count;
-        int limit = prevCount + count;
-        byte[] value = this.value;
-        byte newCoder = (byte) (coder | StringLatin1.coderFromChar(c));
-        if (needsNewBuffer(value, coder, limit, newCoder)) {
-            this.value = value = ensureCapacityNewCoder(value, coder, prevCount, limit, newCoder);
-            this.coder = coder = newCoder;
-        }
-        if (isLatin1(coder)) {
-            Arrays.fill(value, prevCount, limit, (byte)c);
+        int limit = this.count + count;
+        ensureCapacityInternal(limit);
+        boolean isLatin1 = isLatin1();
+        if (isLatin1 && StringLatin1.canEncode(c)) {
+            Arrays.fill(value, this.count, limit, (byte)c);
         } else {
-            for (int index = prevCount; index < limit; index++) {
+            if (isLatin1) {
+                inflate();
+            }
+            for (int index = this.count; index < limit; index++) {
                 StringUTF16.putCharSB(value, index, c);
             }
         }
@@ -2180,36 +1950,20 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
         } else if (length == 1) {
             return repeat(cs.charAt(0), count);
         }
-        byte coder = this.coder;
         int offset = this.count;
-        byte[] value = this.value;
         int valueLength = length << coder;
         if ((Integer.MAX_VALUE - offset) / count < valueLength) {
             throw new OutOfMemoryError("Required length exceeds implementation limit");
         }
         int total = count * length;
         int limit = offset + total;
+        ensureCapacityInternal(limit);
         if (cs instanceof String str) {
-            byte newCoder = (byte)(coder | str.coder());
-            if (needsNewBuffer(value, coder, limit, newCoder)) {
-                this.value = value = ensureCapacityNewCoder(value, coder, offset, limit, newCoder);
-                this.coder = coder = newCoder;
-            }
-            str.getBytes(value, offset, newCoder);
+            putStringAt(offset, str);
         } else if (cs instanceof AbstractStringBuilder asb) {
-            byte newCoder = (byte)(coder | asb.coder);
-            if (needsNewBuffer(value, coder, limit, newCoder)) {
-                this.value = value = ensureCapacityNewCoder(value, coder, offset, limit, newCoder);
-                this.coder = coder = newCoder;
-            }
-            asb.getBytes(value, offset, newCoder);
+            append(asb);
         } else {
-            byte[] currValue = ensureCapacitySameCoder(value, coder, limit);
-            value = appendChars(currValue, coder, offset, cs, 0, length);
-            if (currValue != value) {
-                this.coder = coder = UTF16;
-            }
-            this.value = value;
+            appendChars(cs, 0, length);
         }
         String.repeatCopyRest(value, offset << coder, total << coder, length << coder);
         this.count = limit;
